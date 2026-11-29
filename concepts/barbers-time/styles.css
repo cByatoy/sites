@@ -163,7 +163,7 @@ p { margin: 0 0 1em; }
 
 /* Название кириллицей под логотипом */
 .logo__text { display: flex; flex-direction: column; gap: 3px; }
-.logo__text small { font: 600 11px/1 var(--body); letter-spacing: .08em; color: var(--gold); text-transform: none; }
+.logo__text small { font: 600 12px/1 var(--body); letter-spacing: .08em; color: var(--gold); text-transform: none; }
 
 /* Дыбенко: что уточним */
 .point__tbd { margin: 0 0 6px; font-size: 14px; font-weight: 600; color: var(--gold) !important; }
@@ -193,7 +193,7 @@ p { margin: 0 0 1em; }
 .cookie p { margin: 0; color: #d6d6da; }
 .cookie__short { display: none; }
 .cookie__btns { display: flex; gap: 6px; flex: none; }
-.cookie .btn { flex: none; min-height: 36px; padding: 0 14px; font-size: 11px; }
+.cookie .btn { flex: none; min-height: 36px; padding: 0 14px; font-size: 12px; }
 .cookie .btn--ghost { background: transparent; color: #fff; border-color: #5a5a60; }
 .cookie .btn--ghost:hover { border-color: #fff; }
 @media (max-width: 720px) { .cookie { justify-content: space-between; gap: 8px; padding: 6px 8px 6px 16px; font-size: 12px; } .cookie .btn { min-height: 40px; padding: 0 10px; } }
@@ -268,7 +268,7 @@ p { margin: 0 0 1em; }
 @media (max-width: 380px) {
   .cookie { gap: 6px; padding: 6px 6px 6px 12px; }
   .cookie__btns { gap: 4px; }
-  .cookie .btn { padding: 0 8px; font-size: 10px; }
+  .cookie .btn { padding: 0 8px; font-size: 12px; letter-spacing: .02em; }
   .mobile-bar a { padding: 16px 6px; font-size: 12px; letter-spacing: .03em; }
 }
 
@@ -295,3 +295,12 @@ p { margin: 0 0 1em; }
 }
 @media (prefers-reduced-motion: reduce) { .mobile-bar { transition: none; } }
 button.btn--ghost { background: transparent; }
+/* Узкие телефоны (iPhone SE): первая кнопка первого экрана видна без прокрутки */
+@media (max-width: 380px) {
+  .hero { min-height: 0; }
+  .hero__inner { padding: 68px 0 32px; } /* место под полосу cookie */
+  .statuses { gap: 6px; margin-bottom: 14px; }
+  .status { gap: 8px; padding: 5px 10px; font-size: 12px; }
+  .lead { font-size: 16px; }
+  .hero__actions { margin: 18px 0 24px; }
+}
