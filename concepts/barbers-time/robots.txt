@@ -1,5 +1,5 @@
-# Боевой robots.txt. {{DOMAIN}} заменить на домен клиента.
+# Боевой robots.txt для barberstime.ru
 User-agent: *
 Allow: /
 
-Sitemap: https://{{DOMAIN}}/sitemap.xml
+Sitemap: https://barberstime.ru/sitemap.xml
