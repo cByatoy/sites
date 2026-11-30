@@ -87,10 +87,13 @@ class StudioBot:
         # повтор того же апдейта (Telegram шлёт его снова, если не дождался ответа) не обрабатываем
         uid = update.get("update_id")
         if isinstance(uid, int):
+            now = self._now()
             last = self.store.get("last_update")
-            if last and uid <= last["id"]:
+            # после недели тишины Telegram может выбрать новый update_id меньше прежнего,
+            # поэтому «старым» считаем только номер не больше последнего и не старше суток
+            if last and uid <= last["id"] and now - last.get("ts", 0) < 86400:
                 return
-            self.store.set("last_update", {"id": uid})
+            self.store.set("last_update", {"id": uid, "ts": now})
         if "callback_query" in update:
             self._on_callback(update["callback_query"])
         elif "message" in update:

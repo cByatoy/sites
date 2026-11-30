@@ -444,3 +444,21 @@ def test_set_webhook_limits_connections(monkeypatch):
     method, params = calls[0]
     assert method == "setWebhook" and params["max_connections"] == 1
     assert params["secret_token"] == "s"
+
+
+def test_update_id_reset_after_long_silence_is_not_dropped(bot, api):
+    t = [1000]
+    bot._now = lambda: t[0]
+    first = msg("/start")
+    first["update_id"] = 900000
+    bot.handle_update(first)
+    n = len(api.calls)
+    t[0] += 3600                                  # тот же час: меньший номер считаем повтором
+    low = msg("/start")
+    low["update_id"] = 5
+    bot.handle_update(low)
+    assert len(api.calls) == n
+    t[0] += 8 * 86400                             # неделя тишины, Telegram начал нумерацию заново
+    bot.handle_update(low)
+    assert len(api.calls) > n
+    assert bot.store.get("last_update")["id"] == 5
