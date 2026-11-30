@@ -9,7 +9,7 @@ from .api import TelegramError
 
 log = logging.getLogger("studio_bot")
 
-SOURCE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+SOURCE_RE = re.compile(r"^[A-Za-z0-9_-]{1,50}$")
 FILE_KINDS = ("photo", "document", "video", "audio", "voice", "video_note")
 KEEP = ("consent", "consent_at", "source")  # что остаётся в состоянии после завершения сценария
 MAX_TEXT = 2000
@@ -68,8 +68,10 @@ class StudioBot:
         ]
         self.send(chat_id, text or self.t("menu"), rows)
 
-    def _ask_consent(self, chat_id, text=None):
-        rows = [[btn(self.t("consent_button"), "agree")]]
+    def _ask_consent(self, chat_id, text=None, source=None):
+        # до согласия ничего не сохраняем, источник едет в самой кнопке
+        data = "agree:" + source if source else "agree"
+        rows = [[btn(self.t("consent_button"), data)]]
         if self.env.privacy_url:
             rows.append([btn(self.t("policy_button"), url=self.env.privacy_url)])
         self.send(chat_id, text or self.t("welcome"), rows)
@@ -82,6 +84,13 @@ class StudioBot:
     # ---------- вход ----------
 
     def handle_update(self, update):
+        # повтор того же апдейта (Telegram шлёт его снова, если не дождался ответа) не обрабатываем
+        uid = update.get("update_id")
+        if isinstance(uid, int):
+            last = self.store.get("last_update")
+            if last and uid <= last["id"]:
+                return
+            self.store.set("last_update", {"id": uid})
         if "callback_query" in update:
             self._on_callback(update["callback_query"])
         elif "message" in update:
@@ -100,9 +109,10 @@ class StudioBot:
             return self._start(uid, chat_id, parts[1].strip() if len(parts) > 1 else "")
         state = self._load(uid)
         if text in ("/menu", "/cancel"):
-            state = self._reset(state)
-            self._save(uid, state)
-            return self._menu(chat_id) if state.get("consent") else self._ask_consent(chat_id)
+            if not state.get("consent"):
+                return self._ask_consent(chat_id)
+            self._save(uid, self._reset(state))
+            return self._menu(chat_id)
         if not state.get("consent"):
             return self._ask_consent(chat_id, self.t("consent_required"))
 
@@ -118,14 +128,13 @@ class StudioBot:
 
     def _start(self, uid, chat_id, param):
         state = self._load(uid)
-        if param and SOURCE_RE.match(param):
-            state["source"] = param
-        state = self._reset(state)
-        self._save(uid, state)
-        if state.get("consent"):
-            self._menu(chat_id)
-        else:
-            self._ask_consent(chat_id)
+        source = param if param and SOURCE_RE.match(param) else None
+        if not state.get("consent"):
+            return self._ask_consent(chat_id, source=source)
+        if source:
+            state["source"] = source
+        self._save(uid, self._reset(state))
+        self._menu(chat_id)
 
     def _on_callback(self, cq):
         data = cq.get("data") or ""
@@ -147,7 +156,9 @@ class StudioBot:
         except TelegramError:
             pass
 
-        if data == "agree":
+        if data == "agree" or data.startswith("agree:"):
+            if data.startswith("agree:") and SOURCE_RE.match(data[6:]):
+                state["source"] = data[6:]
             state["consent"] = True
             state["consent_at"] = int(self._now())
             self._save(uid, state)
@@ -167,13 +178,15 @@ class StudioBot:
             self._save(uid, state)
             self.send(chat_id, self.t("order_hint"))
             self._ask(chat_id, state)
-        elif data == "skip" and mode == "order":
+        elif data.startswith(("skip:", "back:", "send:")) and not self._fresh(data, state, chat_id):
+            pass  # кнопка от прошлого вопроса или прошлой версии итога
+        elif data.startswith("skip:") and mode == "order":
             state["answers"].append({"text": None, "files": []})
             state["i"] += 1
             state["last_group"] = None
             self._save(uid, state)
             self._ask(chat_id, state)
-        elif data == "back" and mode in ("order", "confirm"):
+        elif data.startswith("back:") and mode in ("order", "confirm"):
             if state["i"] == 0:
                 self._choose_service(uid, chat_id, state)
             else:
@@ -183,7 +196,7 @@ class StudioBot:
                 state["last_group"] = None
                 self._save(uid, state)
                 self._ask(chat_id, state)
-        elif data == "send" and mode == "confirm":
+        elif data.startswith("send:") and mode == "confirm":
             self._submit_order(uid, chat_id, user, state)
         elif data == "cancel":
             self._save(uid, self._reset(state))
@@ -203,6 +216,17 @@ class StudioBot:
                 self.send(chat_id, self.t("reviews_missing"), [[btn(self.t("btn_menu"), "menu")]])
         elif data == "contact":
             self.send(chat_id, self.t("contact"), [[btn(self.t("btn_menu"), "menu")]])
+
+    def _fresh(self, data, state, chat_id):
+        """Кнопка актуальна, если номер в ней совпадает с текущим вопросом (для send: с числом файлов)."""
+        kind, _, num = data.partition(":")
+        if kind == "send":
+            ok = num == str(self._file_count(state))
+            if not ok and state.get("mode") == "confirm":
+                # файлы альбома дошли после итога: показываем итог заново, уже с правильным числом
+                self._confirm(chat_id, state)
+            return ok
+        return num == str(state.get("i"))
 
     def _answer(self, cq, text=None, alert=False):
         try:
@@ -227,7 +251,7 @@ class StudioBot:
         if i >= len(qs):
             return self._confirm(chat_id, state)
         text = self.t("question", n=i + 1, total=len(qs), ask=qs[i]["ask"])
-        self.send(chat_id, text, [[btn(self.t("btn_back"), "back"), btn(self.t("btn_skip"), "skip")]])
+        self.send(chat_id, text, [[btn(self.t("btn_back"), f"back:{i}"), btn(self.t("btn_skip"), f"skip:{i}")]])
 
     def _order_answer(self, uid, chat_id, m, text, state):
         gid = m.get("media_group_id")
@@ -277,8 +301,8 @@ class StudioBot:
         title = self.services[state["svc"]]["title"]
         text = (head + "\n\n" if head else "") + f"{self.t('summary_title')}\n{title}\n\n" + "\n".join(self._summary_lines(state))
         self.send(chat_id, text[:CHUNK], [
-            [btn(self.t("btn_send"), "send")],
-            [btn(self.t("btn_back"), "back"), btn(self.t("btn_cancel"), "cancel")],
+            [btn(self.t("btn_send"), f"send:{self._file_count(state)}")],
+            [btn(self.t("btn_back"), f"back:{state['i']}"), btn(self.t("btn_cancel"), "cancel")],
         ])
 
     def _save_state_for(self, chat_id, state):
@@ -309,7 +333,7 @@ class StudioBot:
         except TelegramError as e:
             log.error("заявка не ушла в админ-чат: %s", e)
             return self.send(chat_id, self.t("order_failed"),
-                             [[btn(self.t("btn_send"), "send")], [btn(self.t("btn_cancel"), "cancel")]])
+                             [[btn(self.t("btn_send"), f"send:{self._file_count(state)}")], [btn(self.t("btn_cancel"), "cancel")]])
         for a in state["answers"]:
             for mid in a["files"]:
                 try:
@@ -349,7 +373,7 @@ class StudioBot:
         self._menu(chat_id, self.t("review_sent"))
 
     def _moderate(self, cq, data, msg, chat_id):
-        if chat_id != self.env.admin_chat_id:
+        if str(chat_id) != str(self.env.admin_chat_id):
             return self._answer(cq)
         action, rid = data.split(":", 1)
         review = self.store.get(f"rv:{rid}")

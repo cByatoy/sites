@@ -72,15 +72,27 @@ def buttons(payload):
     return [b for row in payload["reply_markup"]["inline_keyboard"] for b in row]
 
 
+def press(bot, kind):
+    """Нажать актуальную кнопку skip/back/send: номер берётся из состояния, как в кнопке, которую видит человек."""
+    st = bot.store.get("u:7")
+    n = sum(len(a["files"]) for a in st.get("answers", [])) if kind == "send" else st["i"]
+    bot.handle_update(cb(f"{kind}:{n}"))
+
+
+def api_last(bot):
+    return bot.api.last(7)
+
+
 def onboard(bot, param=""):
     bot.handle_update(msg("/start " + param if param else "/start"))
-    bot.handle_update(cb("agree"))
+    agree = buttons(api_last(bot))[0]["callback_data"]
+    bot.handle_update(cb(agree))
 
 
 def test_start_asks_consent_with_policy_link(bot, api):
     bot.handle_update(msg("/start"))
     b = buttons(api.last(7))
-    assert [x["text"] for x in b] == ["Согласен", "Политика конфиденциальности"]
+    assert [x["text"] for x in b] == ["Даю согласие", "Политика конфиденциальности"]
     assert b[1]["url"] == "https://example.ru/privacy"
 
 
@@ -124,20 +136,20 @@ def test_full_order_with_source_skip_back_files(bot, api):
     assert "Вопрос 1 из " in api.last(7)["text"]
     bot.handle_update(msg("Барбер"))
     bot.handle_update(msg("Москва"))
-    bot.handle_update(cb("back"))          # вернулись к вопросу про город
+    press(bot, "back")          # вернулись к вопросу про город
     assert "Вопрос 2 из " in api.last(7)["text"]
     bot.handle_update(msg("Казань"))
     photo = msg(None, photo=[{"file_id": "f"}], caption="прайс на фото")
     bot.handle_update(photo)
-    bot.handle_update(cb("skip"))          # сроки
-    bot.handle_update(cb("skip"))          # бюджет
+    press(bot, "skip")          # сроки
+    press(bot, "skip")          # бюджет
     bot.handle_update(msg("+7 000"))
     summary = api.last(7)
     assert "Ниша: Барбер" in summary["text"] and "Город: Казань" in summary["text"]
     assert "Сроки: пропущено" in summary["text"] and "(файлов: 1)" in summary["text"]
     assert [b["text"] for b in buttons(summary)] == ["Отправить", "Назад", "Отмена"]
 
-    bot.handle_update(cb("send"))
+    press(bot, "send")
     head = api.sent(ADMIN)[0]
     assert head["parse_mode"] == "HTML"
     assert "@ivan" in head["text"] and "tg://user?id=7" in head["text"] and "Канал студии" in head["text"]
@@ -153,7 +165,7 @@ def test_full_order_with_source_skip_back_files(bot, api):
 def test_back_from_first_question_returns_to_services(bot, api):
     onboard(bot)
     full_order(bot)
-    bot.handle_update(cb("back"))
+    press(bot, "back")
     assert "Что хотите заказать" in api.last(7)["text"]
 
 
@@ -163,7 +175,7 @@ def test_back_from_summary_reopens_last_question(bot, api):
     for _ in range(4):
         bot.handle_update(msg("ок"))
     assert "Проверьте заявку" in api.last(7)["text"]
-    bot.handle_update(cb("back"))
+    press(bot, "back")
     assert "Вопрос 4 из 4" in api.last(7)["text"]
 
 
@@ -210,7 +222,7 @@ def test_admin_failure_keeps_order(bot, api):
     for _ in range(4):
         bot.handle_update(msg("ок"))
     api.fail.add(("sendMessage", ADMIN))
-    bot.handle_update(cb("send"))
+    press(bot, "send")
     assert "не отправилась" in api.last(7)["text"]
     assert bot.store.get("u:7")["mode"] == "confirm"
 
@@ -329,3 +341,106 @@ def test_webhook_swallows_handler_errors(monkeypatch):
 
     r = handler_mod.handler({"headers": {"x-telegram-bot-api-secret-token": "s3"}, "body": "{}"}, None, bot=Boom())
     assert r["statusCode"] == 200
+
+
+# ---------- правки после проверки ----------
+
+def test_nothing_saved_before_consent_and_source_rides_in_button(bot, api):
+    bot.handle_update(msg("/start channel"))
+    assert bot.store.get("u:7") is None
+    agree = buttons(api.last(7))[0]
+    assert agree["callback_data"] == "agree:channel"
+    bot.handle_update(msg("/menu"))
+    bot.handle_update(cb("order"))
+    assert bot.store.get("u:7") is None
+    bot.handle_update(cb(agree["callback_data"]))
+    assert bot.store.get("u:7") == {"consent": True, "consent_at": 1000, "source": "channel"}
+
+
+def test_long_source_fits_callback_limit(bot, api):
+    bot.handle_update(msg("/start " + "a" * 50))
+    assert len(buttons(api.last(7))[0]["callback_data"].encode()) <= 64
+    bot.handle_update(msg("/start " + "a" * 51))
+    assert buttons(api.last(7))[0]["callback_data"] == "agree"
+
+
+def test_old_skip_and_back_buttons_are_ignored(bot, api):
+    onboard(bot)
+    full_order(bot)
+    bot.handle_update(msg("Барбер"))            # теперь вопрос 2
+    n = len(api.calls)
+    bot.handle_update(cb("skip:0"))              # кнопка от вопроса 1
+    bot.handle_update(cb("back:0"))
+    assert bot.store.get("u:7")["i"] == 1
+    assert not [c for c in api.calls[n:] if c[0] == "sendMessage"]
+    bot.handle_update(cb("skip:1"))
+    assert bot.store.get("u:7")["i"] == 2
+
+
+def test_album_on_last_question_does_not_lose_files(bot, api):
+    onboard(bot)
+    full_order(bot, "support")
+    for _ in range(3):
+        bot.handle_update(msg("ок"))
+    first = msg(None, photo=[{"file_id": "1"}], media_group_id="g")
+    bot.handle_update(first)                     # итог показан после первого фото
+    assert "(файлов: 1)" in api.last(7)["text"]
+    old_send = buttons(api.last(7))[0]["callback_data"]
+    bot.handle_update(msg(None, photo=[{"file_id": "2"}], media_group_id="g"))
+    bot.handle_update(msg(None, photo=[{"file_id": "3"}], media_group_id="g"))
+    bot.handle_update(cb(old_send))              # нажали на устаревший итог
+    assert not api.sent(ADMIN)
+    assert "(файлов: 3)" in api.last(7)["text"]
+    bot.handle_update(cb(buttons(api.last(7))[0]["callback_data"]))
+    assert len(api.sent(ADMIN, "forwardMessage")) == 3
+
+
+def test_duplicate_update_is_ignored(bot, api):
+    onboard(bot)
+    full_order(bot, "support")
+    for _ in range(4):
+        bot.handle_update(msg("ок"))
+    send = cb("send:0")
+    send["update_id"] = 500
+    bot.handle_update(send)
+    bot.handle_update(send)                      # Telegram повторил апдейт после таймаута
+    assert len(api.sent(ADMIN)) == 2             # шапка и ответы, один раз
+    older = cb("send:0")
+    older["update_id"] = 499
+    bot.handle_update(older)
+    assert len(api.sent(ADMIN)) == 2
+
+
+def test_admin_chat_compare_tolerates_string(bot, api):
+    onboard(bot)
+    review(bot)
+    pub = buttons(api.last(ADMIN))[0]
+    bot.env.admin_chat_id = str(ADMIN)
+    bot.handle_update(cb(pub["callback_data"], chat={"id": ADMIN, "type": "supergroup"}))
+    assert api.sent(CHANNEL)
+
+
+def test_admin_chat_id_must_be_number():
+    with pytest.raises(RuntimeError, match="числом"):
+        Env(token="t", admin_chat_id="@group").check()
+
+
+def test_set_webhook_limits_connections(monkeypatch):
+    import manage
+
+    calls = []
+
+    class Api:
+        def __init__(self, token):
+            pass
+
+        def call(self, method, **params):
+            calls.append((method, params))
+
+    monkeypatch.setattr(manage, "TelegramApi", Api)
+    for k, v in (("BOT_TOKEN", "t"), ("ADMIN_CHAT_ID", "-1"), ("WEBHOOK_SECRET", "s")):
+        monkeypatch.setenv(k, v)
+    manage.main(["manage.py", "set-webhook", "https://example.ru/f"])
+    method, params = calls[0]
+    assert method == "setWebhook" and params["max_connections"] == 1
+    assert params["secret_token"] == "s"

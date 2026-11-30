@@ -55,6 +55,8 @@ class Env:
         missing = [n for n, v in (("BOT_TOKEN", self.token), ("ADMIN_CHAT_ID", self.admin_chat_id)) if not v]
         if missing:
             raise RuntimeError("Не заданы переменные окружения: " + ", ".join(missing))
+        if not isinstance(self.admin_chat_id, int):
+            raise RuntimeError("ADMIN_CHAT_ID должен быть числом (у группы оно со знаком минус), а не @username")
 
 
 def load_settings(path):

@@ -36,7 +36,7 @@ def main(argv):
     if cmd == "set-webhook" and len(argv) > 2:
         if not env.webhook_secret:
             sys.exit("Задайте WEBHOOK_SECRET")
-        api.call("setWebhook", url=argv[2], secret_token=env.webhook_secret, allowed_updates=ALLOWED)
+        api.call("setWebhook", url=argv[2], secret_token=env.webhook_secret, allowed_updates=ALLOWED, max_connections=1)
         print("Webhook установлен")
     elif cmd == "delete-webhook":
         api.call("deleteWebhook")
